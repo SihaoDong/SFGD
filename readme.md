@@ -239,3 +239,12 @@ python pixel_test.py --base "$chosen/detector" --root "$chosen/boundary" --image
 ```
 
 The last comparison resamples filename prefixes as approximate scene groups. It draws 2,000 paired bootstrap samples and recomputes the dense-scene FROC curve under each false-positive budget. Percentile intervals describe test-set sampling variability with fixed weights. They do not quantify training-seed variability or correct for repeated validation.
+
+### Native COCO scale audit
+
+For a separate check against the HRSID test annotation JSON, use `scale_audit.py` on saved prediction directories. The script checks image identities and native integer boxes against each result. It assigns positive annotation IDs because COCOeval uses zero to indicate an unmatched object. It leaves the detections unchanged. One evaluation sets the ground-truth area to box width times height. Another uses the supplied annotation area. The strict size counts use 32 and 96 pixels as square-side boundaries, while AP uses the evaluator's standard area ranges. P and R use confidence 0.25, IoU 0.50 and a maximum of 100 detections per image. Integer ground-truth coordinates can shift scores slightly compared to the regular evaluator's normalized floating-point input.
+
+```bash
+python -m unittest -v test_scale_audit
+python scale_audit.py annotations/hr_test.json runs/ship_margin/chosen/boundary runs/contour runs/single --out runs/ship_margin/scales.json
+```
