@@ -72,6 +72,23 @@ class TestDense(unittest.TestCase):
         scores[6] = .51
         self.assertEqual(threshold_for_image(scores,rule),.40)
 
+    def test_equal_fp_budget(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from dense_froc import froc
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'predictions.jsonl'
+            gt = [[i*.08,.2,i*.08+.02,.22] for i in range(10)]
+            row = dict(gt=gt,pred=[gt[0]+[.9],gt[0]+[.8],gt[1]+[.7]])
+            path.write_text(json.dumps(row))
+            report = froc(path)
+            self.assertEqual(report['points']['0.5']['hits'],1)
+            self.assertEqual(report['points']['1']['hits'],2)
+            row['pred'] = []
+            path.write_text(json.dumps(row))
+            self.assertEqual(froc(path)['points']['1']['hits'],0)
+
     def test_roi_head(self):
         head=EdgeHead()
         x=torch.randint(0,256,(4,1,56,56),dtype=torch.uint8)

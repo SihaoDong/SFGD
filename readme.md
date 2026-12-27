@@ -132,3 +132,9 @@ python crowd_recall.py runs/single runs/single640 runs/single_full
 ```
 
 The last command checks distinct detections against Ultralytics and compares them with the earlier holdout model. It requires the saved baseline predictions from `select_inference.py --test`. Candidate coverage can be higher because it does not require a unique prediction or the deployment confidence threshold.
+
+For an equal false-positive comparison on dense scenes, use the saved predictions from both runs. This FROC diagnostic matches detections in descending score order to unused ground truths at IoU 0.5. It reports small-ship recall at four false-positive limits per image, matching all ship sizes and counting duplicate detections as false positives. These points describe the test curve and do not set a deployment threshold.
+
+```bash
+python dense_froc.py runs/hrsid_opt/final_0_7.jsonl runs/single640/test.jsonl runs/single/test.jsonl
+```
