@@ -70,3 +70,33 @@ python multiscale.py
 ```
 
 Optional despeckling with `--sgid` requires [SGID](https://github.com/SihaoDong/SGID) on the Python import path and a trained SGID checkpoint. The default detector uses the original SAR image.
+
+## HRSID small-ship fine-tuning
+
+Start with the SSDD EMA weights at `runs/ssdd/ema.pt`. This recipe uses the 3,096 training images for gradient updates and the 546 validation images for model selection. Train on a CUDA GPU with BF16 support.
+
+```bash
+python -m unittest -v test_models test_hrsid_opt test_selection
+python audit.py HRSID
+python hrsid_opt.py
+python select_inference.py
+python select_inference.py --test
+python predict.py image.jpg --detector runs/hrsid_opt --selected --out runs/demo_opt
+```
+
+Most early batches contain 320-pixel crops sampled at varying magnifications. The final eight epochs of the default 50-epoch schedule favor larger fields of view at 512, 640 and 768 pixels. Small ships can match their nearest high-resolution feature cell even when their width is below one stride. The classification targets depend on the IoU of each predicted box. The model keeps both the box and scattering-mask diffusion paths.
+
+Use `python hrsid_opt.py --resume` after an interruption. Keep any custom training flags unchanged. The script writes `last.pt` after each epoch and selects `ema.pt` by validation mAP50 at 640 pixels, five steps and NMS IoU 0.7. Training and selection outputs are under `runs/hrsid_opt/`.
+
+The first selection command compares three single-view NMS thresholds (0.70, 0.55 and 0.45) with voting across the original image, a horizontal flip at 640 and a transposed view at 768. Each view contributes at most one box per seed and missing views contribute zero confidence. The resulting `selection.json` records the checkpoint hash, views, batch size and validation metrics. The test command checks this plan and reports both the fixed single-view setting and the selected setting when they differ. The optional audit excludes exact matches to either training or validation images in a separate metric. For single-image inference, `--selected` uses the validation F1 threshold by default. Override it with `--threshold` if needed. Diffusion samples can vary with batch size.
+
+For a controlled comparison of the original and fine-tuned weights, run the following after both training recipes and the test command above. Both training diagnostics use the same random sample of 960 unaugmented images from the 3,096-image pool. The baseline test output and `runs/hrsid_opt/final_0_7.json` use the same 640-pixel resolution, batch size, step count and suppression threshold.
+
+```bash
+python evaluate.py --run runs/hrsid --size 640 --batch 24 --steps 5 --nms 0.7
+python diagnose_fit.py --run runs/hrsid --train-only --size 640 --batch 24
+python diagnose_fit.py --run runs/hrsid_opt --train-only --size 640 --batch 24
+```
+
+Run `python hrsid_diagnostics.py` after this comparison to check the top 100 predictions per image for coverage of small ships (square root of box area below 32 original pixels) and other ships at IoU 0.5. This diagnostic allows multiple ground truths to share a prediction. The separate fixed-threshold P/R calculation uses one-to-one matches at the confidence selected on validation data.
+The dense-image subset contains at least ten annotated ships per image.

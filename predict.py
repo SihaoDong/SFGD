@@ -10,7 +10,7 @@ from sfgd import SFGD
 
 
 @torch.inference_mode()
-def predict(source,out,detector=None,sgid=None,threshold=.80,seed=123,steps=5):
+def predict(source,out,detector=None,sgid=None,threshold=None,seed=123,steps=5,selected=False):
     torch.manual_seed(seed)
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
     image = cv2.imread(str(source),0)
@@ -33,13 +33,20 @@ def predict(source,out,detector=None,sgid=None,threshold=.80,seed=123,steps=5):
         cv2.imwrite(str(out/'sgid.png'),cv2.resize(clean,(w,h)))
     if detector:
         net = load(SFGD(False,cfg['proposals']),detector/'ema.pt')
-        boxes,scores = net.sample(x,steps)
-        keep = nms(boxes[0],scores[0],.7)
-        keep = keep[scores[0,keep]>=threshold]
-        scaled = boxes[0,keep]*boxes.new_tensor([w,h,w,h])
+        if selected:
+            from select_inference import predict_selected
+            dets,default = predict_selected(net,image,detector,size,seed)
+            boxes,scores = dets[:,:4],dets[:,4]
+        else:
+            boxes,scores = net.sample(x,steps)
+            keep = nms(boxes[0],scores[0],.7)
+            boxes,scores = boxes[0,keep],scores[0,keep]
+            default = .8
+        keep = scores >= (default if threshold is None else threshold)
+        scaled = boxes[keep]*boxes.new_tensor([w,h,w,h])
         det = []
         preview = cv2.cvtColor(image,cv2.COLOR_GRAY2BGR)
-        for box,s in zip(scaled.tolist(),scores[0,keep].tolist()):
+        for box,s in zip(scaled.tolist(),scores[keep].tolist()):
             det.append(dict(xyxy=box,score=s))
             l,t,r,b = map(round,box)
             cv2.rectangle(preview,(l,t),(r,b),(0,206,255),2)
@@ -56,10 +63,13 @@ if __name__=='__main__':
     p.add_argument('--out',type=Path,default=Path('runs/demo'))
     p.add_argument('--detector',type=Path)
     p.add_argument('--sgid',type=Path)
-    p.add_argument('--threshold',type=float,default=.80)
+    p.add_argument('--threshold',type=float)
+    p.add_argument('--selected',action='store_true',help='Use the validated HRSID inference plan')
     p.add_argument('--steps',type=int,default=5)
     p.add_argument('--seed',type=int,default=123)
     args = p.parse_args()
     if not args.detector and not args.sgid:
         p.error('Select --detector, --sgid or both')
+    if args.selected and (not args.detector or args.sgid or args.steps != 5):
+        p.error('--selected requires a detector, five steps and the original SAR image')
     predict(**vars(args))
