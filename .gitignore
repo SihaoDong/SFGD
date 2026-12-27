@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+*.pt
+*.pth
+*.onnx
+*.ckpt
+.env
+.venv/
+data/
+runs/
+third_party/

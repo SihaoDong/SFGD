@@ -1,0 +1,9 @@
+# Python 3.9, install torch/torchvision from the matching CUDA wheel index.
+torch==2.5.1
+torchvision==0.20.1
+numpy==1.26.1
+opencv-python==4.11.0.86
+pyarrow==21.0.0
+pycocotools==2.0.7
+requests==2.32.5
+ultralytics==8.2.50
