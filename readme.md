@@ -165,3 +165,50 @@ The training script selects from the 3,096 training images and checks that none 
 The test command reuses frozen detections in `runs/single/test.jsonl` after checking both baseline AP values. Skip the preceding single-ship test command if that file and its matching report already exist. The comparison script checks paired annotations, reports AP at each IoU and counts dense small ships gained and lost at the two validation thresholds. Its FROC comparison uses the same false-positive budgets for both systems. Inference on a new image only needs the selected weights and plans, without annotations or cached predictions.
 
 The optional ablation reads validation predictions after selection. It compares direct coordinate rounding and the two boundary heads with and without rounding, keeping the same score rule. It writes a separate `ablation.json` without changing the selected policy.
+
+## Measuring missed ships and learning candidate scores
+
+Start with the dense and pixel-boundary runs above, including the earlier detector's `runs/dense/train.pt`. The first two commands are diagnostics. Only the miss audit reads test annotations, to categorize the frozen detector's misses. It measures overlap before consolidation on validation data and after boundary refinement on both splits. The neighborhood probe checks simple spatial scoring rules on validation data. Neither command trains a model or changes predictions.
+
+```bash
+python miss_audit.py
+python neighbor_probe.py
+python -m unittest -v test_quality
+python quality_cache.py
+python quality_features.py train validation
+python quality_rank.py
+```
+
+The training cache uses an earlier detector to produce candidate regions for the 3,096 training images. Both splits use the same frozen local heads. The quality network learns whether a candidate overlaps any annotated ship at ten IoU thresholds. Its geometry control uses nine features including score, size, distance to the frame edge, and overlap with stronger proposals. The second model also uses 29 measurements from the native image, predicted mask and side distributions. Only boxes with score above 0.06 and both dimensions between 3 and 74 pixels are rescored. The model changes neither the coordinates nor the number of boxes.
+
+The validation grid mixes the detector score with each model's estimate of ship presence or localization quality. Selection requires no AP50 decrease, no more than a 0.10 percentage point AP50–95 decrease, and more dense small ships detected at a mean of one false positive per image. Among those options the script maximizes AP50 + 0.4 × AP50–95 + 0.1 × mean dense small-ship recall across the four false-positive budgets, requiring an improvement over the baseline. The validation-selected confidence threshold is used for deployment. If `winner` is null in `runs/quality/plan.json`, keep the previous detector and skip the following commands.
+
+```bash
+python quality_test.py --test
+python pixel_compare.py --base runs/contour --root runs/quality
+python quality_test.py --image image.jpg --out runs/quality_demo
+```
+
+The test command reads the original images and the previously verified pixel-boundary predictions. It checks the reference AP before modifying scores. The image command performs one full-frame detector pass and reads the native pixel patches again for score estimation. The extra local work increases inference cost. Single-image inference needs only the weights and plans.
+
+### Pairwise ranking and pixel verification
+
+The two additional experiments below reuse the quality caches and reference metrics. They have independent output directories and the same validation criteria. The pairwise model samples a positive proposal and the closest detector score from ten sampled negatives. One version uses IoU 0.5, the other also samples thresholds of 0.7, 0.8 and 0.9. Both learn a bounded correction to the detector logit.
+
+The local verifier reads a native 96 × 96 patch for each eligible proposal. It learns three overlap targets (0.5, 0.65 and 0.8) and a spatial map of nearby ship centers. Center targets use the nearest 16 training annotations, with zero-padded entries excluded. Each epoch uses all positive proposals and an equal number of negatives sampled without replacement, favoring high-scoring false alarms. Checkpoints are compared using validation binary cross-entropy every four epochs. Resume with `python instance_head.py --resume`. No center annotations are needed for validation crops or inference.
+
+```bash
+python pair_rank.py
+python instance_data.py
+python instance_head.py
+python instance_rank.py
+python -m unittest -v test_instance
+```
+
+Only evaluate a locked winner. For example, the following commands apply to a non-null winner in `runs/quality/instance/plan.json`. Use `runs/quality/pair` for an eligible pairwise model. A null result preserves the previous detector and does not trigger an additional test evaluation.
+
+```bash
+python quality_test.py --root runs/quality/instance --test
+python pixel_compare.py --base runs/contour --root runs/quality/instance
+python quality_test.py --root runs/quality/instance --image image.jpg
+```
