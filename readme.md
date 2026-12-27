@@ -138,3 +138,30 @@ For an equal false-positive comparison on dense scenes, use the saved prediction
 ```bash
 python dense_froc.py runs/hrsid_opt/final_0_7.jsonl runs/single640/test.jsonl runs/single/test.jsonl
 ```
+
+## Localizing ship boundaries on the native pixel grid
+
+The optional second RoI head uses the original 800 × 800 frame and proposals from the locked native-resolution plan. Each selected proposal receives one 96 × 96 crop. The head predicts four distributions over extremal pixels. It estimates the offset and uncertainty of each side and can learn a mask as an auxiliary task. There is one detector pass per image. The two local heads add inference cost. Both diffusion branches are trained, but the selected native plan uses zero iterative diffusion steps at inference.
+
+Run the dense training and selection procedures above. The following recipe expects the holdout-selected native RoI plan in `runs/single`, its validation cache and the HRSID COCO training annotations with instance polygons. The audit accepts copies of COCO annotation files named `*train.json` and `*test.json`. For example, save `train2017.json` as `annotations/hr_train.json` and `test2017.json` as `annotations/hr_test.json`. Compare the image names and horizontal box counts with the mirror. Only training annotations are needed to train the head.
+
+```bash
+python -m unittest -v test_pixel
+python contour_audit.py annotations
+python pixel_data.py annotations/hr_train.json
+python pixel_val.py
+python pixel_head.py
+python pixel_head.py --box-only
+python pixel_policy.py
+python pixel_ablate.py
+python single_ship.py --test --run runs/single
+python pixel_test.py --test
+python pixel_compare.py
+python pixel_test.py --image image.jpg --out runs/pixel_demo
+```
+
+The training script selects from the 3,096 training images and checks that none of their filenames occur in the 546-image validation split. Use `--resume` with the original training flags to recover from the last completed epoch. Both 30-epoch runs use the same seed, training boxes and augmentation. The box-only control disables the mask loss. The default validation grid chooses the highest AP50–95 subject to an AP50 decrease of at most 0.20 percentage points relative to the frozen detector. Results are saved in `runs/contour/selection.json`.
+
+The test command reuses frozen detections in `runs/single/test.jsonl` after checking both baseline AP values. Skip the preceding single-ship test command if that file and its matching report already exist. The comparison script checks paired annotations, reports AP at each IoU and counts dense small ships gained and lost at the two validation thresholds. Its FROC comparison uses the same false-positive budgets for both systems. Inference on a new image only needs the selected weights and plans, without annotations or cached predictions.
+
+The optional ablation reads validation predictions after selection. It compares direct coordinate rounding and the two boundary heads with and without rounding, keeping the same score rule. It writes a separate `ablation.json` without changing the selected policy.

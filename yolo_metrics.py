@@ -12,7 +12,7 @@ from ultralytics.engine.validator import BaseValidator
 from ultralytics.utils.metrics import ap_per_class,box_iou,smooth
 
 
-def yolo(targets,predictions,size):
+def yolo(targets,predictions,size,*,by_iou=False):
     validator = SimpleNamespace(iouv=torch.linspace(.5,.95,10))
     tp,conf = [],[]
     for g,b in zip(targets,predictions):
@@ -25,9 +25,15 @@ def yolo(targets,predictions,size):
     conf = np.concatenate(conf)
     ng = sum(map(len,targets))
     if not ng or not len(conf):
-        return dict(images=len(targets),ships=ng,map50=0.,map50_95=0.,p=0.,r=0.,f1=0.,threshold=0.)
+        result=dict(images=len(targets),ships=ng,map50=0.,map50_95=0.,p=0.,r=0.,f1=0.,threshold=0.)
+        if by_iou:
+            result['ap_by_iou']={f'{t:.2f}':0. for t in validator.iouv}
+        return result
     _,_,p,r,f1,ap,_,_,_,curve,x,_ = ap_per_class(
         np.concatenate(tp),conf,np.zeros(len(conf)),np.zeros(ng),names={0:'ship'})
     i = smooth(curve.mean(0),.1).argmax()
-    return dict(images=len(targets),ships=ng,map50=float(ap[0,0]),map50_95=float(ap.mean()),
+    result=dict(images=len(targets),ships=ng,map50=float(ap[0,0]),map50_95=float(ap.mean()),
                 p=float(p[0]),r=float(r[0]),f1=float(f1[0]),threshold=float(x[i]))
+    if by_iou:
+        result['ap_by_iou']={f'{t:.2f}':float(v) for t,v in zip(validator.iouv,ap[0])}
+    return result

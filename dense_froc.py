@@ -7,11 +7,16 @@ import torch
 from torchvision.ops import box_iou
 
 
+def records(source):
+    with source.open() as stream:
+        for line in stream:
+            yield json.loads(line)
+
+
 def froc(source):
     images=total=0
     detections=[]
-    for line in source.open():
-        d=json.loads(line)
+    for d in records(source):
         if len(d['gt'])<10:
             continue
         images+=1
