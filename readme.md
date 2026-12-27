@@ -100,3 +100,35 @@ python diagnose_fit.py --run runs/hrsid_opt --train-only --size 640 --batch 24
 
 Run `python hrsid_diagnostics.py` after this comparison to check the top 100 predictions per image for coverage of small ships (square root of box area below 32 original pixels) and other ships at IoU 0.5. This diagnostic allows multiple ground truths to share a prediction. The separate fixed-threshold P/R calculation uses one-to-one matches at the confidence selected on validation data.
 The dense-image subset contains at least ten annotated ships per image.
+
+## Dense HRSID scenes and single-view inference
+
+This recipe starts with the 50-epoch HRSID EMA checkpoint at `runs/hrsid_opt/ema.pt`. Use a fresh set of output directories for a new study. The scripts expect the same HRSID split and image layout described above.
+
+```bash
+python -m unittest -v test_models test_hrsid_opt test_selection test_dense
+bash run_dense.sh train
+bash run_dense.sh select
+bash run_dense.sh refit
+bash run_dense.sh test
+python single_ship.py --run runs/single --image image.jpg --out runs/demo_single
+```
+
+Training uses additional samples from images with at least ten ships and mixes integer-aligned crops with rescaled crops. Both diffusion branches are trained. The fine-tuning stage saves EMAs and validation predictions at epochs 4, 8 and 12. Use `python dense_train.py --resume` to resume an interrupted fine-tuning stage. The small RoI head is trained separately on native-pixel regions using training predictions and ground truth. Its checkpoint is chosen using validation AP50–95.
+
+The selection step compares input sizes on validation data. Each forward pass uses one view at one size. No flip, tiling, cross-scale fusion or ensemble is used at test time. Each image yields up to 1,800 initial candidates. The single-view rule groups aligned candidates from the same feature pyramid, averages their coordinates with cubed confidence weights and returns up to 300 detections. Optional five-step corrections first remove near-duplicates before allocating the 300 refinement slots. The 800-pixel path can also use a small RoI head for score calibration and boundary corrections. It reads pixel regions of the same image. These regions do not trigger additional backbone passes.
+
+Validation mAP50 selects the plan in `runs/single`. A second selection in `runs/single640` restricts the input to 640. The field `steps` in `plan.json` indicates whether the selected model uses the diffusion head at inference. A value of zero means the trained dense branch supplies the boxes directly. The test and demo commands verify the checkpoint hashes. The demo uses the validation confidence threshold unless `--threshold` is supplied.
+
+The optional refit updates the detector on all 3,642 training and validation images for exactly four epochs with the chosen settings. It keeps the RoI head and threshold frozen and performs no additional validation. Use `bash run_dense.sh refit --resume` after an interruption. Its output directory is `runs/single_full`. If skipping refitting, use `python single_ship.py --test --run runs/single` for the holdout-selected model. The test command reports YOLO metrics, COCO metrics, coverage by size, and precision and recall at the validation threshold. A separate `python check_ssdd.py` checks the proposal consolidation rule on the original SSDD weights.
+
+For a native RoI plan, optionally calibrate the output confidence for crowded images. Use the validation file corresponding to the selected detector hash. The example uses epoch 12. The threshold search prioritizes small-ship recall in labeled validation scenes with at least ten ships. It requires at least 92% validation precision and an overall F1 decrease no larger than 0.005. At deployment, six detections at the original threshold trigger the alternate threshold. The flag does not modify AP evaluation.
+
+```bash
+python crowd_threshold.py --validation runs/dense_ft/e12/val_800_1.pt
+python crowd_threshold.py --evaluate runs/single/crowd.json
+python single_ship.py --run runs/single --image image.jpg --crowd runs/single/crowd.json
+python crowd_recall.py runs/single runs/single640 runs/single_full
+```
+
+The last command checks distinct detections against Ultralytics and compares them with the earlier holdout model. It requires the saved baseline predictions from `select_inference.py --test`. Candidate coverage can be higher because it does not require a unique prediction or the deployment confidence threshold.

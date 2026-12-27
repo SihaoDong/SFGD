@@ -152,22 +152,31 @@ def save_atomic(data, dest):
     tmp.replace(dest)
 
 
-def train(args):
+def train(args, crowd=False):
     import faulthandler
     faulthandler.dump_traceback_later(145, repeat=True)
     root = Path(args.run)
     root.mkdir(exist_ok=True, parents=True)
     torch.manual_seed(args.seed)
     torch.set_num_threads(3)
-    ds = Crops(args.seed)
-    valid = Ships('HRSID', 'validation', args.size)
-    assert not ({p.name for p, _ in ds.items} & {p.name for p, _ in valid.items})
-    batches = Batches(len(ds), args.batch, args.seed, args.epochs)
+    refit = getattr(args,'refit',False)
+    if crowd:
+        from dense_train import CrowdCrops, CrowdBatches, validate
+        ds = CrowdCrops(args.seed, full=refit)
+        batches = CrowdBatches(ds.counts, args.batch, args.seed, args.epochs)
+    else:
+        ds = Crops(args.seed)
+        batches = Batches(len(ds), args.batch, args.seed, args.epochs)
+    valid = [] if refit else Ships('HRSID', 'validation', args.size)
+    if not refit:
+        assert not ({p.name for p, _ in ds.items} & {p.name for p, _ in valid.items})
     loader = DataLoader(ds, batch_sampler=batches, collate_fn=collate,
                         num_workers=5, pin_memory=True, persistent_workers=True)
     model = OptimizedSFGD(False, n=300)
-    cfg = dict(vars(args), dataset='HRSID', proposals=300, holdout=True)
+    cfg = dict(vars(args), dataset='HRSID', proposals=300, holdout=not refit)
     cfg.pop('resume')
+    if crowd:
+        cfg['crowd'] = True
     if not args.resume:
         if (root/'config.json').exists():
             raise FileExistsError('Use --resume or select a new --run directory')
@@ -195,6 +204,8 @@ def train(args):
     state = [p for p in model.state_dict().values() if p.is_floating_point()]
     avg = [p for p in ema.state_dict().values() if p.is_floating_point()]
     weights = torch.tensor([1., 1., 1., 1., .35], device='cuda')
+    if crowd:
+        weights = torch.tensor([1., 1.35, .8, 1.15, .25], device='cuda')
     start = time.monotonic()
     print('begin', len(ds), len(valid), cfg, start_epoch, flush=True)
     for epoch in range(start_epoch, args.epochs):
@@ -202,10 +213,15 @@ def train(args):
         model.train()
         model.backbone.body.bn1.eval()
         model.backbone.body.layer1.eval()
+        if crowd:
+            # Keep normalization fixed even for small full-frame batches.
+            for m in model.modules():
+                if isinstance(m, nn.BatchNorm2d):
+                    m.eval()
         stats, count = 0., 0
         for j, (x, gt, _) in enumerate(loader):
-            phase = (epoch+count/len(ds))/args.epochs
-            rate = args.lr*min(1., (step+1)/150)*(.04+.96*math.cos(phase*math.pi/2)**2)
+            phase = (epoch+count/batches.length)/args.epochs
+            rate = args.lr*min(1., (step+1)/(60 if crowd else 150))*(.04+.96*math.cos(phase*math.pi/2)**2)
             for group in opt.param_groups:
                 group['lr'] = group['factor']*rate
             step += 1
@@ -226,9 +242,15 @@ def train(args):
                 print(epoch+1, j+1, count, (stats/count).tolist(), round(time.monotonic()-start, 1),
                       round(torch.cuda.max_memory_allocated()/1e9, 1), flush=True)
         report = dict(epoch=epoch+1, images=count, step=step, lr=rate, losses=(stats/count).tolist())
-        if epoch+1 in (5, 12, args.epochs) or (epoch+1)%args.interval == 0:
-            from evaluate import evaluate
-            result = evaluate(ema, valid, batch=24, steps=5, nms_iou=.7)
+        if refit:
+            if epoch+1 == args.epochs:
+                save_atomic(ema.state_dict(),root/'ema.pt')
+        elif epoch+1 == args.epochs or (epoch+1)%args.interval == 0 or (not crowd and epoch+1 in (5,12)):
+            if crowd:
+                result = {'yolo':validate(ema,args.size,root/f'e{epoch+1:02}')}
+            else:
+                from evaluate import evaluate
+                result = evaluate(ema, valid, batch=24, steps=5, nms_iou=.7)
             report['validation'] = result['yolo']
             if result['yolo']['map50'] > best:
                 best = result['yolo']['map50']
