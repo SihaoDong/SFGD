@@ -87,10 +87,10 @@ class Batches:
 
 
 @torch.no_grad()
-def match(gt, grid, stride, boxes, scores):
+def match(gt, grid, stride, boxes, scores, return_ids=False):
     # Permit the closest P2 location even for objects smaller than one grid cell.
     # Chunk across images because the densest HRSID crops contain >100 objects.
-    targets, masks = [], []
+    targets, masks, assigned = [], [], []
     chunk = max(1, 10000000 // (gt.shape[1]*grid.shape[0]))
     for g, b, s in zip(gt.split(chunk), boxes.split(chunk), scores.split(chunk)):
         d = (grid[None, None]-g[:, :, None, :2]).abs()/stride
@@ -107,6 +107,10 @@ def match(gt, grid, stride, boxes, scores):
         val, j = torch.full_like(cost, 1e5).scatter_(-1, idx, vals).min(1)
         targets.append(take(g, j))
         masks.append(val < 1e4)
+        if return_ids:
+            assigned.append(j)
+    if return_ids:
+        return torch.cat(targets), torch.cat(masks), torch.cat(assigned)
     return torch.cat(targets), torch.cat(masks)
 
 
@@ -123,8 +127,13 @@ def quality_loss(box, score, gt, fg):
 class OptimizedSFGD(SFGD):
     def forward(self, x, gt):
         mask, grid, stride, boxes, scores = self.encode(x)
-        target, fg = match(gt, grid, stride, boxes, scores)
+        margin=getattr(self,'ship_margin',0.)
+        matched=match(gt,grid,stride,boxes,scores,return_ids=bool(margin))
+        target,fg=matched[:2]
         cls, reg = quality_loss(boxes, scores, target, fg)
+        if margin:
+            from ship_margin import ship_loss
+            cls=cls+margin*ship_loss(boxes,scores,gt,matched[2],fg)
         # Keep the proposal density comparable for crop and whole-image batches.
         count = min(self.n, max(100, int(self.n*(x.size(-1)/640)**2)))
         ids = (fg.float()+scores.detach().sigmoid()).topk(count).indices
@@ -173,6 +182,7 @@ def train(args, crowd=False):
     loader = DataLoader(ds, batch_sampler=batches, collate_fn=collate,
                         num_workers=5, pin_memory=True, persistent_workers=True)
     model = OptimizedSFGD(False, n=300)
+    model.ship_margin = getattr(args,"ship_margin",0.)
     cfg = dict(vars(args), dataset='HRSID', proposals=300, holdout=not refit)
     cfg.pop('resume')
     if crowd:

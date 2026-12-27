@@ -212,3 +212,30 @@ python quality_test.py --root runs/quality/instance --test
 python pixel_compare.py --base runs/contour --root runs/quality/instance
 python quality_test.py --root runs/quality/instance --image image.jpg
 ```
+
+## Ranking one matched proposal per ship during detector fine-tuning
+
+This training variant starts at the native holdout checkpoint and keeps the joint diffusion losses. For each ship, select one assigned location by IoU plus 0.2 times the detector score. For each image, inspect the top 96 unassigned candidates and use the highest-scoring one whose IoU with every ship is below 0.30. A smooth margin loss raises the selected positive logits relative to that hard negative. Small targets receive extra weight. The new loss has no inference cost. The original training recipes leave it disabled.
+
+Run the native, pixel and quality procedures through `quality_rank.py` first. The quality plan supplies the frozen validation reference. No quality or pairwise model is used at inference. The default training schedule is four epochs. Use `python ship_margin.py --resume` after an interruption. To run an equal-schedule control, pass `--ship-margin 0 --run runs/ship_control` and use `--root runs/ship_control` with each validation command.
+
+```bash
+python -m unittest -v test_ship_margin
+python ship_margin.py
+python margin_val.py --epoch 2
+python margin_val.py --epoch 4
+python margin_val.py --lock
+```
+
+The two validation commands use the fixed confidence and boundary heads at 800 pixels. They record results separately from the iterative diffusion validation logged by the training loop. The lock step uses the same validation criteria as the quality ranker and writes `runs/ship_margin/selection.json`. If a checkpoint qualifies, evaluate it as follows.
+
+```bash
+chosen=runs/ship_margin/chosen
+python single_ship.py --run "$chosen/detector" --test
+python pixel_test.py --base "$chosen/detector" --root "$chosen/boundary" --test
+python pixel_compare.py --base runs/contour --root "$chosen/boundary"
+python dense_uncertainty.py runs/contour/test.jsonl "$chosen/boundary/test.jsonl" --out "$chosen/boundary/uncertainty.json"
+python pixel_test.py --base "$chosen/detector" --root "$chosen/boundary" --image image.jpg
+```
+
+The last comparison resamples filename prefixes as approximate scene groups. It draws 2,000 paired bootstrap samples and recomputes the dense-scene FROC curve under each false-positive budget. Percentile intervals describe test-set sampling variability with fixed weights. They do not quantify training-seed variability or correct for repeated validation.
